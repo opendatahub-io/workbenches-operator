@@ -1,8 +1,13 @@
 approvers:
-  - harshad16
-  - jstourac
-  - thaorell
+  - approvers
 reviewers:
-  - harshad16
-  - jstourac
-  - thaorell
+  - reviewers
+# API contract configuration: the descriptor, workflow, and baseline commit keep the
+# contract checks honest, so changes need owner review (RHOAIENG-103192).
+filters:
+  "^\\.github/workflows/api-contract\\.yml$":
+    approvers:
+      - approvers
+  "^\\.rhoai/":
+    approvers:
+      - approvers
