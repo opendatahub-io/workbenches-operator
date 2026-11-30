@@ -61,17 +61,19 @@ jobs:
 
         # Caller must prepare the target branch before invoking this workflow
         # (e.g. reset sync/main-to-stable from stable for the PR flow).
-        git fetch origin "$TARGET_BRANCH:$TARGET_BRANCH"
-        git checkout "$TARGET_BRANCH"
+        # Fetch into remote-tracking refs so this works even when the workflow
+        # was dispatched from a checkout of the target branch itself.
+        git fetch origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+        git switch -C "$TARGET_BRANCH" "refs/remotes/origin/${TARGET_BRANCH}"
 
         # Save the target commit before merging so all protected-path restores
         # reference it explicitly.
         TARGET_COMMIT=$(git rev-parse HEAD)
 
-        # Fetch and merge source branch
-        git fetch origin "$SOURCE_BRANCH:$SOURCE_BRANCH"
+        # Fetch and merge source branch (also via remote-tracking refs).
+        git fetch origin "+refs/heads/${SOURCE_BRANCH}:refs/remotes/origin/${SOURCE_BRANCH}"
         merge_status=0
-        git merge --no-commit "origin/$SOURCE_BRANCH" || merge_status=$?
+        git merge --no-commit "refs/remotes/origin/${SOURCE_BRANCH}" || merge_status=$?
         # A non-zero exit is acceptable only when Git entered a conflict state
         # (MERGE_HEAD present).  Any other failure (e.g. unrelated histories) is fatal.
         if [[ "$merge_status" -ne 0 ]] && ! git rev-parse --verify MERGE_HEAD >/dev/null 2>&1; then
@@ -157,5 +159,5 @@ jobs:
           exit 0
         fi
 
-        git push origin "$TARGET_BRANCH"
+        git push origin "refs/heads/${TARGET_BRANCH}"
         echo "pushed=true" >> "$GITHUB_OUTPUT"

@@ -132,15 +132,35 @@ jobs:
         BACKUP_REF="refs/sync-backup/${MERGE_BRANCH//\//-}"
         git fetch origin "$TARGET_BRANCH"
         git fetch origin "$MERGE_BRANCH" 2>/dev/null || true
+        git fetch origin "+${BACKUP_REF}:${BACKUP_REF}" 2>/dev/null || true
+
+        TARGET_TIP=$(git rev-parse --verify "origin/$TARGET_BRANCH")
         # --verify is required: plain rev-parse prints the ref name on stdout
         # even when it does not exist, which makes PREV non-empty and breaks the
         # backup push on the first run (no sync branch yet).
         PREV=$(git rev-parse --verify "origin/$MERGE_BRANCH" 2>/dev/null || true)
-        echo "previous_tip=$PREV" >> "$GITHUB_OUTPUT"
-        # Keep previous tip reachable for restore (force-push below orphans it).
-        if [[ -n "$PREV" ]]; then
-          git push --force origin "$PREV:$BACKUP_REF"
+
+        # If a prior run cancelled after reset, MERGE_BRANCH already equals the
+        # target while BACKUP_REF still holds the useful tip. Recover that tip
+        # before overwriting the backup, otherwise the previous PR head is lost.
+        if [[ -n "$PREV" && "$PREV" == "$TARGET_TIP" ]] \
+          && git rev-parse --verify "$BACKUP_REF" >/dev/null 2>&1; then
+          RECOVERED=$(git rev-parse "$BACKUP_REF")
+          if [[ "$RECOVERED" != "$TARGET_TIP" ]]; then
+            echo "Recovering stranded sync tip ${RECOVERED} from ${BACKUP_REF} before reset."
+            PREV="$RECOVERED"
+            git push --force-with-lease origin "${PREV}:refs/heads/${MERGE_BRANCH}"
+          fi
         fi
+
+        # Only expose/backup a tip that is actually useful to restore.
+        if [[ -n "$PREV" && "$PREV" != "$TARGET_TIP" ]]; then
+          echo "previous_tip=$PREV" >> "$GITHUB_OUTPUT"
+          git push --force origin "$PREV:$BACKUP_REF"
+        else
+          echo "previous_tip=" >> "$GITHUB_OUTPUT"
+        fi
+
         git checkout -B "$MERGE_BRANCH" "origin/$TARGET_BRANCH"
         git push --force-with-lease origin "$MERGE_BRANCH"
 
@@ -155,11 +175,16 @@ jobs:
       source: ${{ inputs.source }}
       target: ${{ inputs.merge_branch }}
 
-  # If sync skipped its push or failed after prepare, restore the tip prepare
-  # overwrote so we don't leave the merge branch identical to target.
+  # If sync skipped its push, failed, or the run was cancelled after prepare,
+  # restore the tip prepare overwrote so we don't leave the merge branch
+  # identical to target. always() so cancellation still reaches restore.
   restore:
     needs: [prepare, sync]
-    if: ${{ !cancelled() && needs.sync.outputs.pushed != 'true' && needs.prepare.outputs.previous_tip != '' }}
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.sync.outputs.pushed != 'true' &&
+      needs.prepare.outputs.previous_tip != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -176,9 +201,15 @@ jobs:
         set -e
         BACKUP_REF="refs/sync-backup/${MERGE_BRANCH//\//-}"
         git fetch origin "+${BACKUP_REF}:${BACKUP_REF}"
-        git push --force-with-lease origin "$PREVIOUS_TIP:refs/heads/$MERGE_BRANCH"
-        git push origin --delete "$BACKUP_REF" 2>/dev/null || true
-        echo "Restored $MERGE_BRANCH to $PREVIOUS_TIP (sync did not push a new tip)."
+        # Prefer the backup ref when present; it survives cancel better than job outputs alone.
+        RESTORE_TIP="$PREVIOUS_TIP"
+        if git rev-parse --verify "$BACKUP_REF" >/dev/null 2>&1; then
+          RESTORE_TIP=$(git rev-parse "$BACKUP_REF")
+        fi
+        git push --force-with-lease origin "$RESTORE_TIP:refs/heads/$MERGE_BRANCH"
+        # Keep BACKUP_REF until a later successful sync/create-pr deletes it, so a
+        # cancel during restore cannot lose the tip either.
+        echo "Restored $MERGE_BRANCH to $RESTORE_TIP (sync did not push a new tip)."
 
   # ── 4. Open (or reuse) a pull request ─────────────────────────────────────────
   create-pr:
