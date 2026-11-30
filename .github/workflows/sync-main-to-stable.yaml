@@ -9,6 +9,7 @@ permissions: {}
 
 jobs:
   sync:
+    if: github.repository_owner == 'opendatahub-io'
     uses: ./.github/workflows/sync-via-pr.yaml
     secrets:
       GHA_SECRET_PAT: ${{ secrets.GHA_SECRET_PAT }}

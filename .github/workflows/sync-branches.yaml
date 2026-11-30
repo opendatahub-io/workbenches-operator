@@ -56,7 +56,7 @@ jobs:
     - name: Merge source branch into target
       id: merge
       run: |
-        set -e
+        set -euo pipefail
         echo "pushed=false" >> "$GITHUB_OUTPUT"
 
         # Caller must prepare the target branch before invoking this workflow
@@ -71,9 +71,12 @@ jobs:
         TARGET_COMMIT=$(git rev-parse HEAD)
 
         # Fetch and merge source branch (also via remote-tracking refs).
+        # --no-ff keeps a merge commit even when target is an ancestor of source,
+        # so protected-path restores stay on a two-parent merge and the identical-
+        # tip skip below remains meaningful.
         git fetch origin "+refs/heads/${SOURCE_BRANCH}:refs/remotes/origin/${SOURCE_BRANCH}"
         merge_status=0
-        git merge --no-commit "refs/remotes/origin/${SOURCE_BRANCH}" || merge_status=$?
+        git merge --no-ff --no-commit "refs/remotes/origin/${SOURCE_BRANCH}" || merge_status=$?
         # A non-zero exit is acceptable only when Git entered a conflict state
         # (MERGE_HEAD present).  Any other failure (e.g. unrelated histories) is fatal.
         if [[ "$merge_status" -ne 0 ]] && ! git rev-parse --verify MERGE_HEAD >/dev/null 2>&1; then
@@ -152,9 +155,10 @@ jobs:
           MERGED_COMMIT=$(git rev-parse HEAD)
         fi
 
-        # Skip push when the merged result is identical to the starting target commit.
-        # This can happen when every incoming change affected only protected files.
-        if [[ "$MERGED_COMMIT" = "$TARGET_COMMIT" ]]; then
+        # Skip push when the merged result is identical to the starting target
+        # tip, or when the tree matches target after protected-path restores
+        # (every incoming change affected only guarded files).
+        if [[ "$MERGED_COMMIT" = "$TARGET_COMMIT" ]] || git diff --quiet "$TARGET_COMMIT"; then
           echo "Merged result is identical to target. Nothing to push."
           exit 0
         fi
