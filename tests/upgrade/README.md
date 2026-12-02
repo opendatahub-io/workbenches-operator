@@ -10,7 +10,7 @@ Tracked by [RHOAIENG-96953](https://redhat.atlassian.net/browse/RHOAIENG-96953).
 - `default-workbenches` stays Ready, with the same `applicationsNamespace` and `workbenchNamespace`.
 - `notebook-controller-deployment` and `odh-notebook-controller-manager` are Available. A crash-looping operator, notebook-controller, or Notebook pod fails the check immediately, with the container reason and a short log tail, instead of waiting out the timeout. Controller pod UIDs may change when the new image's manifests change those Deployments.
 - The running Notebook's pod UID stays the same and its restart count does not increase.
-- The stopped Notebook stays at 0 replicas, and `kubeflow-resource-stopped` stays equal to the value saved before the upgrade. It is stopped only after the first reconcile, because the odh controller uses that annotation as a lock while creating a Notebook and then clears it.
+- The Notebook is stopped after it first becomes Ready, because the ODH notebook controller uses `kubeflow-resource-stopped` as a startup lock. Before taking the baseline snapshot, the harness checks for 20s that the annotation stays `true`, the StatefulSet stays at zero replicas, and no Notebook pod remains (including terminating pods). A lost stop request fails baseline preparation; the harness does not retry it. The same stopped-state checks run alongside the running-pod checks after the upgrade.
 - A Notebook created after the upgrade still receives connection `envFrom` from the operator webhook.
 - After the new operator is Ready, applied objects stay still for 20s. Aggregated admin ClusterRoles keep a non-empty `.rules` list owned by `clusterrole-aggregation-controller`, not by `workbenches-operator`, and their `resourceVersion` does not move. The static edit roles are the control for cluster-wide etcd churn. Every other labeled operand is checked by `workbenches-operator`'s managed-fields timestamp, which stays put when this operator is idle and moves when it writes again. Deployment status, ImageStream import, and a one-time `caBundle` injection may still change `resourceVersion`. This spec checks that those managed fields go quiet after an upgrade ([RHOAIENG-96364](https://redhat.atlassian.net/browse/RHOAIENG-96364)). The greenfield e2e spec is the one that also reads the operator log and rejects a reconcile loop. The Notebook checks are a separate spec, so a managed-fields failure does not hide them.
 
@@ -44,6 +44,8 @@ The baseline chart comes from git. The baseline image is a separate container. F
 Other refs need `--baseline-image`. The image must be `quay.io/opendatahub/odh-workbenches-operator` with a tag or a `sha256` digest. Nothing checks that the image was built from the chart commit.
 
 Kind deploys the loaded tag with `imagePullPolicy: Never`. OpenShift deploys the digest.
+
+The harness builds or resolves the target image and loads it into Kind (or resolves its registry digest on OpenShift) before seeding workloads on the baseline. After taking the baseline snapshot, it applies the target CRD and upgrades the operator. Post-upgrade verification starts only after the target Deployment rolls out.
 
 Helm upgrades the Workbenches CRD because the chart renders it as a template. The harness also server-side applies `config/crd/bases/components.platform.opendatahub.io_workbenches.yaml` before the Helm upgrade.
 

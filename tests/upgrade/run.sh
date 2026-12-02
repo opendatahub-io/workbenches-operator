@@ -427,14 +427,9 @@ echo "[upgrade] installing baseline"
 helm_deploy "${BASELINE_ROOT}/charts/operator" "${BASELINE_DEPLOY}" "${PULL_POLICY}" "${TLS_PROVIDER}"
 wait_for_operator
 
-echo "[upgrade] seeding workloads"
-run_phase prepare
-
+# Stage the target before taking the baseline snapshot, so build and image
+# transfer time cannot open a long gap between the snapshot and the upgrade.
 sync_chart_crd "${ROOT}"
-echo "[upgrade] applying target Workbenches CRD"
-kubectl apply --server-side --force-conflicts --field-manager=workbenches-upgrade-test \
-	-f "${ROOT}/config/crd/bases/components.platform.opendatahub.io_workbenches.yaml"
-
 if [[ -z "${TARGET_IMAGE}" || "${BUILD_TARGET}" -eq 1 ]]; then
 	if [[ "${MODE}" == "openshift" ]]; then
 		[[ -n "${TARGET_IMAGE_REGISTRY}" ]] ||
@@ -469,6 +464,13 @@ fi
 if [[ "${MODE}" == "kind" ]]; then
 	load_kind_image "${TARGET_IMAGE}"
 fi
+
+echo "[upgrade] seeding workloads on the baseline (target ${TARGET_DEPLOY} staged)"
+run_phase prepare
+
+echo "[upgrade] applying target Workbenches CRD"
+kubectl apply --server-side --force-conflicts --field-manager=workbenches-upgrade-test \
+	-f "${ROOT}/config/crd/bases/components.platform.opendatahub.io_workbenches.yaml"
 
 echo "[upgrade] upgrading to ${TARGET_DEPLOY}"
 helm_deploy "${ROOT}/charts/operator" "${TARGET_DEPLOY}" "${PULL_POLICY}" "${TLS_PROVIDER}"
