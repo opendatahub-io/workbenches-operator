@@ -37,10 +37,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	corev1apply "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/yaml"
 
 	componentsv1alpha1 "github.com/opendatahub-io/workbenches-operator/api/v1alpha1"
@@ -133,6 +135,85 @@ var _ = Describe("Workbenches Controller", func() {
 				[]byte("apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [deployment.yaml]\n"), 0o600)).To(Succeed())
 		}
 	}
+	Context("PlatformConfig watch", func() {
+		It("Should reconcile a Ready managed module when the platform ConfigMap changes", func() {
+			const initialDistributionVersion = "1.0.0"
+			const nextDistributionVersion = "2.0.0"
+			ensureNamespace(applicationsNamespace)
+			createDesiredDeployment(applicationsNamespace, testNotebookControllerDeployment)
+			createPlatformConfig(applicationsNamespace, "OpenDataHub", initialDistributionVersion, testPlatformVersion)
+			wb := createWorkbenches("Managed", "", "OpenDataHub")
+			DeferCleanup(func() {
+				cleanupWorkbenches(wb)
+				cleanupDeployments(applicationsNamespace)
+				cleanupPlatformConfig(applicationsNamespace)
+			})
+
+			// Provision before starting the manager so bootstrap can't leave an
+			// owned-resource event or readiness retry queued during the watch check.
+			result, err := reconcileWorkbenches(reconciler, wb)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(ctrl.Result{}))
+
+			initialReconcile := make(chan struct{}, 1)
+			mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+				Scheme:  scheme.Scheme,
+				Metrics: metricsserver.Options{BindAddress: "0"},
+				NewClient: func(config *rest.Config, opts client.Options) (client.Client, error) {
+					watchClient, clientErr := client.NewWithWatch(config, opts)
+					if clientErr != nil {
+						return nil, clientErr
+					}
+					return interceptor.NewClient(watchClient, interceptor.Funcs{
+						SubResourceUpdate: func(ctx context.Context, c client.Client, name string, obj client.Object,
+							opts ...client.SubResourceUpdateOption,
+						) error {
+							if updateErr := c.SubResource(name).Update(ctx, obj, opts...); updateErr != nil {
+								return updateErr
+							}
+							if _, ok := obj.(*componentsv1alpha1.Workbenches); ok && name == "status" {
+								select {
+								case initialReconcile <- struct{}{}:
+								default:
+								}
+							}
+							return nil
+						},
+					}), nil
+				},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			reconciler.Client = mgr.GetClient()
+			Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
+
+			managerCtx, stopManager := context.WithCancel(ctx)
+			managerDone := make(chan error, 1)
+			go func() { managerDone <- mgr.Start(managerCtx) }()
+			DeferCleanup(func() {
+				stopManager()
+				Eventually(managerDone).WithTimeout(10 * time.Second).Should(Receive(Succeed()))
+			})
+
+			expectReadyVersion := func(g Gomega, version string) {
+				latest := &componentsv1alpha1.Workbenches{}
+				g.Expect(k8sClient.Get(ctx, requestFor(wb).NamespacedName, latest)).To(Succeed())
+				g.Expect(meta.IsStatusConditionTrue(latest.Status.Conditions, "Ready")).To(BeTrue())
+				g.Expect(latest.Generation).To(Equal(wb.Generation), "Workbenches generation must stay unchanged")
+				g.Expect(latest.Status.Distribution.Version).To(Equal(version))
+			}
+			// The pre-provisioned status alone cannot tell us whether the manager has started.
+			Eventually(initialReconcile).WithTimeout(10 * time.Second).Should(Receive())
+			// Verify readiness and the old version stay stable before changing the ConfigMap.
+			Consistently(func(g Gomega) { expectReadyVersion(g, initialDistributionVersion) }).WithTimeout(time.Second).Should(Succeed())
+
+			// Change only the distribution version, so the platform-release handshake
+			// does not itself need a second reconcile after the watch fires.
+			updatePlatformConfig(applicationsNamespace, "OpenDataHub", nextDistributionVersion, testPlatformVersion)
+			// Keep the convergence timeout below the controller's 30s readiness retry.
+			Eventually(func(g Gomega) { expectReadyVersion(g, nextDistributionVersion) }).WithTimeout(10 * time.Second).Should(Succeed())
+		})
+	})
+
 	Context("Workbench probe configuration", func() {
 		It("Should default and validate the probe timeout in the CRD", func() {
 			wb := createWorkbenches("Managed", "probe-validation-notebooks", "OpenDataHub")
@@ -1169,7 +1250,7 @@ resources:
 	Context("When a reconcile operation fails", func() {
 		It("Should report a PlatformConfig read failure without provisioning", func() {
 			wb := createWorkbenches("Managed", "", "OpenDataHub")
-			DeferCleanup(cleanupWorkbenches, wb)
+			DeferCleanup(func() { cleanupWorkbenches(wb) })
 
 			readErr := errors.New("platform config unavailable")
 			platformConfigKey := client.ObjectKey{Namespace: applicationsNamespace, Name: platformconfig.ConfigMapName}
