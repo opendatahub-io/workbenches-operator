@@ -42,6 +42,7 @@ import (
 	sigyaml "sigs.k8s.io/yaml"
 
 	componentsv1alpha1 "github.com/opendatahub-io/workbenches-operator/api/v1alpha1"
+	"github.com/opendatahub-io/workbenches-operator/internal/gvk"
 	"github.com/opendatahub-io/workbenches-operator/internal/metadata"
 	"github.com/opendatahub-io/workbenches-operator/internal/platform"
 )
@@ -442,6 +443,8 @@ func writeParamsEnv(fSys filesys.FileSystem, kustomizeDir string, params map[str
 // manifest before SSA unless the live object has opendatahub.io/managed=true (parity with
 // the former in-tree workbenches deploy.MergeDeployments path).
 //
+// ImageStreams preserve live notebook image visibility after creation.
+//
 // Aggregated ClusterRoles drop .rules before SSA. The aggregation controller owns that
 // field; applying rules (including an empty list) with ForceOwnership fights it and
 // requeues this controller on every rewrite.
@@ -478,12 +481,12 @@ func (r *WorkbenchesReconciler) applyObjects(
 
 		obj.SetManagedFields(nil)
 
-		//nolint:staticcheck // client.Apply via Patch is the correct pattern for unstructured SSA
-		err := r.Patch(ctx, obj,
-			client.Apply,
-			client.FieldOwner(FieldOwner),
-			client.ForceOwnership,
-		)
+		var err error
+		if obj.GroupVersionKind() == gvk.ImageStream {
+			err = r.applyImageStream(ctx, obj)
+		} else {
+			err = r.applyManifest(ctx, obj)
+		}
 		if err != nil {
 			l.Error(err, "SSA patch failed",
 				"gvk", obj.GroupVersionKind(),
@@ -501,6 +504,11 @@ func (r *WorkbenchesReconciler) applyObjects(
 	}
 
 	return nil
+}
+
+func (r *WorkbenchesReconciler) applyManifest(ctx context.Context, obj *unstructured.Unstructured) error {
+	//nolint:staticcheck // client.Apply via Patch is the correct pattern for unstructured SSA
+	return r.Patch(ctx, obj, client.Apply, client.FieldOwner(FieldOwner), client.ForceOwnership)
 }
 
 // stripAggregatedClusterRoleRules removes .rules from a ClusterRole that has an

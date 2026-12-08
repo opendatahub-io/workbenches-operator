@@ -18,7 +18,8 @@ package metadata
 
 // Annotation keys used for workbenches resources.
 const (
-	ConnectionAnnotation = "opendatahub.io/connections"
+	ConnectionAnnotation          = "opendatahub.io/connections"
+	NotebookImageHiddenAnnotation = "opendatahub.io/notebook-image-hidden"
 
 	HardwareProfileNameAnnotation      = "opendatahub.io/hardware-profile-name"
 	HardwareProfileNamespaceAnnotation = "opendatahub.io/hardware-profile-namespace"

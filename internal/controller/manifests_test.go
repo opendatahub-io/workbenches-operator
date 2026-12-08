@@ -667,6 +667,7 @@ func TestApplyObjectsSetsOwnerReferences(t *testing.T) {
 
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
+		WithObjects(imageStream.DeepCopy()).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 				u, ok := obj.(*unstructured.Unstructured)
