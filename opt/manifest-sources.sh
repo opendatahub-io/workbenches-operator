@@ -19,7 +19,7 @@ declare -A ODH_COMPONENT_MANIFESTS=(
     # notebooks stable is no longer updated. Track main@sha; the stable sync
     # bump job advances this pin to the current main HEAD.
     ["workbenches/notebooks"]="opendatahub-io:notebooks:main@6842651a264b6ecfba98e3b20313ec3c66a13baf:manifests"
-    ["workbenches/workspaces-controller"]="opendatahub-io:workbenches:stable@478fee0f74c3da5c02a5c0f051df1ae196941a87:workspaces/controller/manifests/kustomize"
+    ["workbenches/workspaces-controller"]="opendatahub-io:workbenches:stable@802798dd4b73db353fa043f813c751c39afdbfa0:workspaces/controller/manifests/kustomize"
 )
 
 # RHOAI (downstream) Component Manifests
