@@ -63,8 +63,6 @@ spec:
     - config:
         secondsSinceActive: 7200
         minRunningSeconds: 300
-      ## empty match is the catch-all and must be a list
-      match: []
       effect:
         pauseWorkspace: true
 
