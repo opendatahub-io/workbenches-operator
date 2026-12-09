@@ -14,11 +14,11 @@
 
 # ODH (upstream) Component Manifests
 declare -A ODH_COMPONENT_MANIFESTS=(
-    ["workbenches/kf-notebook-controller"]="opendatahub-io:kubeflow:stable@905c3ff9beb33e40e22ba6a617ada5e4813d0f0d:components/notebook-controller/config"
-    ["workbenches/odh-notebook-controller"]="opendatahub-io:kubeflow:stable@905c3ff9beb33e40e22ba6a617ada5e4813d0f0d:components/odh-notebook-controller/config"
+    ["workbenches/kf-notebook-controller"]="opendatahub-io:kubeflow:stable@be40ce21cfe24d0828f12302d8a17d5f43d3a80a:components/notebook-controller/config"
+    ["workbenches/odh-notebook-controller"]="opendatahub-io:kubeflow:stable@be40ce21cfe24d0828f12302d8a17d5f43d3a80a:components/odh-notebook-controller/config"
     # notebooks stable is no longer updated. Track main@sha; the stable sync
     # bump job advances this pin to the current main HEAD.
-    ["workbenches/notebooks"]="opendatahub-io:notebooks:main@90ee714ca4c4a5c9400ce89ba0f7add5decbb0d0:manifests"
+    ["workbenches/notebooks"]="opendatahub-io:notebooks:main@5a64ba45aeca31e123d8ed925bc001b7a23ec3ac:manifests"
     ["workbenches/workspaces-controller"]="opendatahub-io:workbenches:stable@802798dd4b73db353fa043f813c751c39afdbfa0:workspaces/controller/manifests/kustomize"
 )
 
