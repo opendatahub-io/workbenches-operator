@@ -61,6 +61,9 @@ jobs:
 
         # Caller must prepare the target branch before invoking this workflow
         # (e.g. reset sync/main-to-stable from stable for the PR flow).
+        # Validate write-enabled dispatch/call inputs before the first fetch.
+        git check-ref-format --branch "$SOURCE_BRANCH" >/dev/null
+        git check-ref-format --branch "$TARGET_BRANCH" >/dev/null
         # Fetch into remote-tracking refs so this works even when the workflow
         # was dispatched from a checkout of the target branch itself.
         git fetch origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
@@ -148,17 +151,18 @@ jobs:
           exit 1
         fi
 
-        # Commit changes if any.
+        # Commit when the index differs or a merge is still pending. Keep the
+        # merge commit even if protected-path restores make the tree match
+        # target, so later source edits merge against recorded ancestry.
         MERGED_COMMIT=$(git rev-parse HEAD)
-        if [[ -n "$(git status --porcelain)" ]]; then
+        if [[ -n "$(git status --porcelain)" ]] \
+          || git rev-parse --verify MERGE_HEAD >/dev/null 2>&1; then
           git commit -m "Merge $SOURCE_BRANCH into $TARGET_BRANCH with known resolved conflicts"
           MERGED_COMMIT=$(git rev-parse HEAD)
         fi
 
-        # Skip push when the merged result is identical to the starting target
-        # tip, or when the tree matches target after protected-path restores
-        # (every incoming change affected only guarded files).
-        if [[ "$MERGED_COMMIT" = "$TARGET_COMMIT" ]] || git diff --quiet "$TARGET_COMMIT"; then
+        # Skip push only when HEAD never moved (target already contained source).
+        if [[ "$MERGED_COMMIT" = "$TARGET_COMMIT" ]]; then
           echo "Merged result is identical to target. Nothing to push."
           exit 0
         fi

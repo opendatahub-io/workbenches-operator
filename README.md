@@ -75,7 +75,7 @@ A scheduled GitHub Action ([`.github/workflows/manifests-sync-main.yaml`](.githu
 
 Downstream (`red-hat-data-services/workbenches-operator`) release branches are refreshed separately by the rhods-devops-infra modular-operator manifest sync. That job does not update RHDS `main`. See [DEPENDENCIES.md](DEPENDENCIES.md#upgrading-upstream-manifests) and [`opt/README.md`](opt/README.md).
 
-Manifest and branch sync need permission to open PRs: enable **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**, or configure repository secrets. Branch sync PRs require `GHA_SECRET_PAT` (PAT with `contents` + `pull-requests` so `pull_request` CI runs). Direct commits on `stable`/`v1.x` also require those branches to allow GitHub Actions to push (or the PAT to bypass branch protection).
+Manifest and branch sync need permission to open PRs: enable **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**, or configure repository secrets. Branch sync PRs mint a short-lived GitHub App installation token (`vars.APP_CLIENT_ID` + `secrets.APP_PRIVATE_KEY`, Contents + Pull requests) so `pull_request` CI runs. Direct commits on `stable`/`v1.x` also require those branches to allow GitHub Actions to push (or credentials that can bypass branch protection).
 
 Override individual sources:
 

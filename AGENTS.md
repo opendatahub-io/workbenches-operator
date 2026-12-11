@@ -161,7 +161,7 @@ GitHub Actions in `.github/workflows/`:
 - `manifests-sync-stable.yaml` — on push to `stable`/`v1.x` (daily on `stable`), commit manifests directly (`bump-shas` on `stable` only; `v1.x` keeps tag pins)
 - `go-directive-updater.yaml` — weekly `go` directive patch bump in `go.mod`
 - `sync-branches.yaml` — reusable merge engine (source→target); keeps target `opt/manifests`, `opt/manifest-sources.sh`, and `.tekton`
-- `sync-via-pr.yaml` / `sync-main-to-stable.yaml` / `sync-stable-to-v1.x.yaml` — daily PR-based sync (`main→stable` at 06:00 UTC, `stable→v1.x` at 08:00 UTC); requires `GHA_SECRET_PAT`
+- `sync-via-pr.yaml` / `sync-main-to-stable.yaml` / `sync-stable-to-v1.x.yaml` — daily PR-based sync (`main→stable` at 06:00 UTC, `stable→v1.x` at 08:00 UTC); requires GitHub App credentials (`vars.APP_CLIENT_ID` + `secrets.APP_PRIVATE_KEY`)
 - `tls-lint.yml` — TLS configuration lint (`tls-config-lint`) with SARIF upload
 - `semgrep-tls.yml` — Semgrep TLS compliance rules on PRs
 

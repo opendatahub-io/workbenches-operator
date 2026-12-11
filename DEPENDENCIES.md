@@ -111,7 +111,7 @@ keeps the **target** copy of `opt/manifest-sources.sh` and `opt/manifests/` so
 overwrite tag pins. Fetch-script changes in `get_all_manifests.sh` still
 propagate. The target branch must already have `opt/manifest-sources.sh`;
 sync-branches will not copy it from the source branch. Scheduled sync PRs
-require the `GHA_SECRET_PAT` repository secret.
+require GitHub App credentials (`vars.APP_CLIENT_ID` + `secrets.APP_PRIVATE_KEY`).
 
 - `ODH_COMPONENT_MANIFESTS` — upstream `opendatahub-io` sources (default)
 - `RHOAI_COMPONENT_MANIFESTS` — downstream `red-hat-data-services` sources
