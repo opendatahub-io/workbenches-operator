@@ -68,7 +68,8 @@ const (
 	probeSecretName          = "upgrade-connection"
 
 	stoppedAnnotationKey = "kubeflow-resource-stopped"
-	reconciliationLock   = "odh-notebook-controller-lock"
+	stoppedAnnotation    = "true"
+	stoppedStability     = 20 * time.Second
 	notebookNameLabel    = "notebook-name"
 	phasePrepare         = "prepare"
 	phaseVerify          = "verify"
@@ -170,8 +171,13 @@ var _ = Describe("operator upgrade", func() {
 		// at create is removed with that lock, so stop only after the first reconcile.
 		replaceNotebook(stoppedNotebookName, nil)
 		waitForRunningNotebook(stoppedNotebookName)
+		By("stopping the baseline Notebook and confirming it stays stopped")
 		stopNotebook(stoppedNotebookName)
-		annotation := waitForStoppedNotebook(stoppedNotebookName)
+		checkStopped := func(g Gomega) {
+			expectStoppedNotebook(g, stoppedNotebookName, stoppedAnnotation)
+		}
+		Eventually(checkStopped, timeout, interval).Should(Succeed())
+		Consistently(checkStopped, stoppedStability, interval).Should(Succeed())
 
 		pod, err := findNotebookPod(runningNotebookName)
 		Expect(err).NotTo(HaveOccurred())
@@ -182,7 +188,7 @@ var _ = Describe("operator upgrade", func() {
 			RunningPodUID:         string(pod.UID),
 			RunningRestartCount:   restartCount(pod),
 			StoppedNotebook:       stoppedNotebookName,
-			StoppedAnnotation:     annotation,
+			StoppedAnnotation:     stoppedAnnotation,
 		})
 	})
 
@@ -225,9 +231,9 @@ var _ = Describe("operator upgrade", func() {
 			nb, nbErr := getNotebook(before.RunningNotebook)
 			g.Expect(nbErr).NotTo(HaveOccurred())
 			g.Expect(nb.GetAnnotations()[stoppedAnnotationKey]).To(BeEmpty())
-		}, 45*time.Second, interval).Should(Succeed())
 
-		Expect(waitForStoppedNotebook(before.StoppedNotebook)).To(Equal(before.StoppedAnnotation))
+			expectStoppedNotebook(g, before.StoppedNotebook, before.StoppedAnnotation)
+		}, 45*time.Second, interval).Should(Succeed())
 
 		assertConnectionInjection()
 	})
@@ -538,7 +544,7 @@ func stopNotebook(name string) {
 			annotations = map[string]string{}
 		}
 
-		annotations[stoppedAnnotationKey] = "true"
+		annotations[stoppedAnnotationKey] = stoppedAnnotation
 		nb.SetAnnotations(annotations)
 		g.Expect(k8sClient.Update(ctx, nb)).To(Succeed())
 	}, timeout, interval).Should(Succeed())
@@ -602,44 +608,46 @@ func waitForRunningNotebook(name string) {
 	}, timeout, interval).Should(Succeed())
 }
 
-func waitForStoppedNotebook(name string) string {
-	var annotation string
+func expectStoppedNotebook(g Gomega, name, expectedAnnotation string) {
+	controllersRunning(g)
 
-	Eventually(func(g Gomega) {
-		controllersRunning(g)
+	nb, err := getNotebook(name)
+	g.Expect(err).NotTo(HaveOccurred())
+	// A successful stop request has already written the annotation. If it is
+	// lost, don't wait out the replica timeout or silently reissue the stop.
+	if actual := nb.GetAnnotations()[stoppedAnnotationKey]; actual != expectedAnnotation {
+		StopTrying(fmt.Sprintf("Notebook %s/%s lost its stop request: %s=%q, want %q",
+			workloadNS, name, stoppedAnnotationKey, actual, expectedAnnotation)).Now()
+	}
 
-		sts := &appsv1.StatefulSet{}
-		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: workloadNS}, sts)).To(Succeed())
+	sts := &appsv1.StatefulSet{}
+	g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: workloadNS}, sts)).To(Succeed())
+	g.Expect(sts.Spec.Replicas).NotTo(BeNil(), "StatefulSet %s/%s should specify replicas", workloadNS, name)
+	g.Expect(*sts.Spec.Replicas).To(Equal(int32(0)), "StatefulSet %s/%s should be scaled to zero", workloadNS, name)
 
-		specReplicas := int32(1)
-		if sts.Spec.Replicas != nil {
-			specReplicas = *sts.Spec.Replicas
-		}
+	pods, err := listNotebookPods(name)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(pods).To(BeEmpty(), "Notebook %s/%s should have no remaining pods, including terminating ones", workloadNS, name)
+}
 
-		g.Expect(specReplicas).To(Equal(int32(0)))
+func listNotebookPods(name string) ([]corev1.Pod, error) {
+	list := &corev1.PodList{}
+	err := k8sClient.List(ctx, list,
+		client.InNamespace(workloadNS),
+		client.MatchingLabels{notebookNameLabel: name},
+	)
 
-		nb, err := getNotebook(name)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		annotation = nb.GetAnnotations()[stoppedAnnotationKey]
-		g.Expect(annotation).NotTo(BeEmpty())
-		g.Expect(annotation).NotTo(Equal(reconciliationLock))
-	}, timeout, interval).Should(Succeed())
-
-	return annotation
+	return list.Items, err
 }
 
 func findNotebookPod(name string) (*corev1.Pod, error) {
-	list := &corev1.PodList{}
-	if err := k8sClient.List(ctx, list,
-		client.InNamespace(workloadNS),
-		client.MatchingLabels{notebookNameLabel: name},
-	); err != nil {
+	pods, err := listNotebookPods(name)
+	if err != nil {
 		return nil, err
 	}
 
-	for i := range list.Items {
-		pod := &list.Items[i]
+	for i := range pods {
+		pod := &pods[i]
 		if pod.DeletionTimestamp != nil {
 			continue
 		}
