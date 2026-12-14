@@ -1,0 +1,18 @@
+# Configuration for crd-ref-docs (https://github.com/elastic/crd-ref-docs).
+#
+# Generates docs/api-reference.md — the Workbenches CR API reference — from the
+# Go API types in api/v1alpha1. Regenerate with `make docs-sync`; the committed
+# file is generated, not a second source of truth. CI (lint.yml →
+# verify-docs-sync) fails when the committed reference drifts from the types.
+processor:
+  # The Workbenches CR is a cluster-scoped singleton; the List type is
+  # boilerplate with no product meaning, so it is excluded from the reference.
+  ignoreTypes:
+    - "WorkbenchesList$"
+
+render:
+  kubernetesVersion: 1.33
+  type: markdown
+  markdown:
+    # Renders per-field links to the source file on GitHub.
+    repository: https://github.com/opendatahub-io/workbenches-operator
