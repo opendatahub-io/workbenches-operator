@@ -224,7 +224,7 @@ See [`config/samples/components_v1alpha1_workbenches.yaml`](config/samples/compo
 
 ## Prerequisites
 
-- **Go** 1.26+ (see [`DEPENDENCIES.md`](DEPENDENCIES.md) for upgrade guidance)
+- **Go** 1.27.4+ (see [`DEPENDENCIES.md`](DEPENDENCIES.md) for upgrade guidance)
 - **kubectl** configured against a target cluster
 - **Helm** 3.x (for Helm-based deployment)
 - **yq** (for `make chart-sync-rbac`)
@@ -297,7 +297,7 @@ Ensure CRDs are installed and a `Workbenches` resource exists (see [Deployment](
 
 ## Build and publish container image
 
-The `Dockerfile` builds the manager on UBI9 Go toolset (`go-toolset:1.26`) with FIPS-friendly `-tags strictfipsruntime`, then copies committed `opt/manifests` into the runtime image (no network fetch at build time).
+The `Dockerfile` builds the manager on UBI9 Go toolset (`go-toolset:1.27`) with FIPS-friendly `-tags strictfipsruntime`, then copies committed `opt/manifests` into the runtime image (no network fetch at build time).
 
 ```bash
 # Default image: quay.io/opendatahub/odh-workbenches-operator:odh-stable
@@ -508,7 +508,7 @@ Run `make help` for the full list. Common targets:
 
 | Tool | Makefile variable | Version |
 |------|-------------------|---------|
-| Go | (`go.mod`) | 1.26.7 |
+| Go | (`go.mod`) | 1.27.4 |
 | Kustomize | `KUSTOMIZE_VERSION` | v5.6.0 |
 | controller-gen | `CONTROLLER_TOOLS_VERSION` | v0.18.0 |
 | setup-envtest | `ENVTEST_VERSION` | release-0.23 |
