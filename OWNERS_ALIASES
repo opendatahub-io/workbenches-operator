@@ -1,9 +1,11 @@
 aliases:
   workbenches-operator-approver:
+    - adrielparedes
     - harshad16
     - jstourac
     - thaorell
   workbenches-operator-reviewer:
+    - adrielparedes
     - harshad16
     - jstourac
     - thaorell
