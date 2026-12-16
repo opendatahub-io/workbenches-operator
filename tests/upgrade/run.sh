@@ -25,6 +25,8 @@ NOTEBOOK_IMAGE="${NOTEBOOK_IMAGE:-registry.k8s.io/pause:3.10}"
 HELM_RELEASE="${HELM_RELEASE:-workbenches-operator}"
 ARTIFACTS_DIR="${ROOT}/tests/upgrade/artifacts"
 WORKTREE=""
+TEST_DIR=""
+WATCH_PID=""
 
 usage() {
 	cat <<'EOF'
@@ -125,6 +127,12 @@ collect_diagnostics() {
 
 cleanup() {
 	local status=$?
+	if [[ -n "${WATCH_PID}" ]]; then
+		stop_notebook_watch || status=1
+	fi
+	if [[ -n "${TEST_DIR}" ]]; then
+		rm -rf -- "${TEST_DIR}"
+	fi
 	if [[ "${status}" -ne 0 ]]; then
 		collect_diagnostics || true
 	fi
@@ -360,16 +368,45 @@ wait_for_operator() {
 	die "timed out waiting for deployment/${HELM_RELEASE} to roll out"
 }
 
-run_phase() {
+run_phase() (
 	local phase="$1"
 	local expected="${2:-}"
+	cd "${ROOT}/tests/upgrade"
 	UPGRADE_PHASE="${phase}" \
 		EXPECTED_OPERATOR_IMAGE="${expected}" \
 		OPERATOR_NAMESPACE="${OPERATOR_NAMESPACE}" \
 		APPLICATIONS_NAMESPACE="${APPLICATIONS_NAMESPACE}" \
 		WORKLOAD_NAMESPACE="${WORKLOAD_NAMESPACE}" \
 		NOTEBOOK_IMAGE="${NOTEBOOK_IMAGE}" \
-		go test ./tests/upgrade/ -count=1 -timeout 25m
+		"${TEST_DIR}/upgrade.test" -test.run '^TestUpgrade$' -test.timeout 25m
+)
+
+start_notebook_watch() {
+	local log="${ARTIFACTS_DIR}/stopped-notebook-watch.log"
+	local deadline=$((SECONDS + 30))
+	(
+		export UPGRADE_WATCH_STOPPED=1 WORKLOAD_NAMESPACE
+		exec "${TEST_DIR}/upgrade.test" -test.v -test.run '^TestStoppedNotebookWatch$' -test.timeout 30m
+	) >"${log}" 2>&1 &
+	WATCH_PID=$!
+	until grep -Fq 'stopped Notebook watches are ready' "${log}"; do
+		kill -0 "${WATCH_PID}" 2>/dev/null || die "stopped Notebook watch exited before becoming ready"
+		(( SECONDS < deadline )) || die "stopped Notebook watch did not become ready"
+		sleep 0.2
+	done
+	kill -0 "${WATCH_PID}" 2>/dev/null || die "stopped Notebook watch failed during startup"
+}
+
+stop_notebook_watch() {
+	local status=0
+	kill -TERM "${WATCH_PID}" 2>/dev/null || true
+	wait "${WATCH_PID}" || status=$?
+	WATCH_PID=""
+	if (( status != 0 )); then
+		echo "[upgrade] stopped Notebook watch failed:" >&2
+		redact <"${ARTIFACTS_DIR}/stopped-notebook-watch.log" >&2
+	fi
+	return "${status}"
 }
 
 require_cmd helm
@@ -465,8 +502,12 @@ if [[ "${MODE}" == "kind" ]]; then
 	load_kind_image "${TARGET_IMAGE}"
 fi
 
+TEST_DIR="$(mktemp -d)"
+go test -c -o "${TEST_DIR}/upgrade.test" ./tests/upgrade/
+
 echo "[upgrade] seeding workloads on the baseline (target ${TARGET_DEPLOY} staged)"
 run_phase prepare
+start_notebook_watch
 
 echo "[upgrade] applying target Workbenches CRD"
 kubectl apply --server-side --force-conflicts --field-manager=workbenches-upgrade-test \
@@ -478,4 +519,5 @@ wait_for_operator
 
 echo "[upgrade] verifying invariants"
 run_phase verify "${TARGET_DEPLOY}"
+stop_notebook_watch
 echo "[upgrade] passed"

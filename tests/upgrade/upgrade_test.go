@@ -44,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -127,12 +128,7 @@ var _ = BeforeSuite(func() {
 	workloadNS = envOr("WORKLOAD_NAMESPACE", "upgrade-workbenches")
 	notebookImage = envOr("NOTEBOOK_IMAGE", "registry.k8s.io/pause:3.10")
 
-	kubeconfigPath := os.Getenv("KUBECONFIG")
-	if kubeconfigPath == "" {
-		kubeconfigPath = os.Getenv("HOME") + "/.kube/config"
-	}
-
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+	config, err := upgradeRESTConfig()
 	Expect(err).NotTo(HaveOccurred())
 
 	scheme := runtime.NewScheme()
@@ -145,6 +141,15 @@ var _ = BeforeSuite(func() {
 	kubeClient, err = kubernetes.NewForConfig(config)
 	Expect(err).NotTo(HaveOccurred())
 })
+
+func upgradeRESTConfig() (*rest.Config, error) {
+	kubeconfigPath := os.Getenv("KUBECONFIG")
+	if kubeconfigPath == "" {
+		kubeconfigPath = os.Getenv("HOME") + "/.kube/config"
+	}
+
+	return clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+}
 
 var _ = AfterSuite(func() {
 	cancel()
