@@ -1,0 +1,27 @@
+# Minimal ImageStream stand-in for testing metadata and SSA in envtest, not image imports.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: imagestreams.image.openshift.io
+spec:
+  group: image.openshift.io
+  names:
+    kind: ImageStream
+    plural: imagestreams
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                lookupPolicy:
+                  type: object
+                  properties:
+                    local:
+                      type: boolean

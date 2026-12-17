@@ -88,6 +88,8 @@ const (
 type WorkbenchesReconciler struct {
 	client.Client
 
+	imageStreamReader client.Reader // bypass the cache for optimistic visibility updates
+
 	Scheme                *runtime.Scheme
 	ManifestsBasePath     string
 	ApplicationsNamespace string
@@ -152,6 +154,7 @@ func (r *WorkbenchesReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 // A custom rate limiter is configured with exponential backoff (5s base, 5m max)
 // to avoid tight retry loops on persistent failures like missing manifests.
 func (r *WorkbenchesReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.imageStreamReader = mgr.GetAPIReader()
 	ctrlBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&componentsv1alpha1.Workbenches{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// Owned operands — OwnerReferences are set in applyObjects via SetControllerReference.

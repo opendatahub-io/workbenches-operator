@@ -23,9 +23,12 @@ import (
 
 	imagev1 "github.com/openshift/api/image/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	componentsv1alpha1 "github.com/opendatahub-io/workbenches-operator/api/v1alpha1"
@@ -38,6 +41,53 @@ const (
 	// maxFailedImageStreamTags caps how many failed tags appear in the condition message.
 	maxFailedImageStreamTags = 10
 )
+
+// applyImageStream seeds visibility on creation and preserves live visibility thereafter.
+func (r *WorkbenchesReconciler) applyImageStream(ctx context.Context, desired *unstructured.Unstructured) error {
+	reader := r.imageStreamReader
+	if reader == nil {
+		reader = r.Client
+	}
+
+	key := client.ObjectKeyFromObject(desired)
+	annotation := metadata.NotebookImageHiddenAnnotation
+	return retry.OnError(retry.DefaultRetry, func(err error) bool {
+		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
+	}, func() error {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(desired.GroupVersionKind())
+		if err := reader.Get(ctx, key, live); apierrors.IsNotFound(err) {
+			// Create atomically so a stream that appeared after the GET is not
+			// overwritten. Seed only visibility: spec and labels must be owned by
+			// SSA alone so their removal from future manifests still prunes them.
+			live.SetName(key.Name)
+			live.SetNamespace(key.Namespace)
+			if value, ok := desired.GetAnnotations()[annotation]; ok {
+				live.SetAnnotations(map[string]string{annotation: value})
+			}
+			if createErr := r.Create(ctx, live, client.FieldOwner(FieldOwner)); createErr != nil {
+				return fmt.Errorf("create ImageStream with default visibility: %w", createErr)
+			}
+		} else if err != nil {
+			return fmt.Errorf("get live ImageStream: %w", err)
+		}
+
+		obj := desired.DeepCopy()
+		annotations := obj.GetAnnotations()
+		if value, ok := live.GetAnnotations()[annotation]; ok {
+			if annotations == nil {
+				annotations = make(map[string]string)
+			}
+			annotations[annotation] = value
+		} else {
+			delete(annotations, annotation)
+		}
+		obj.SetAnnotations(annotations)
+		// An admin toggle between GET and apply must cause a conflict, not be lost.
+		obj.SetResourceVersion(live.GetResourceVersion())
+		return r.applyManifest(ctx, obj)
+	})
+}
 
 // syncImageStreamsAvailable updates Workbenches status.conditions ImageStreamsAvailable
 // to mirror in-tree ODH imagestreams.NewAction. Informational only — does not gate Ready.
