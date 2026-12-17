@@ -187,6 +187,24 @@ helm-undeploy: ## Uninstall operator Helm release and Workbenches CRD from ~/.ku
 	"$(KUBECTL)" delete crd workbenches.components.platform.opendatahub.io --ignore-not-found=$(ignore-not-found)
 
 
+##@ Documentation
+
+DOCS_DIR ?= docs
+
+.PHONY: docs-sync
+docs-sync: docs-sync-crd-ref-docs ## Regenerate docs/api-reference.md from the api/ Go types (generated; not a second source of truth).
+
+.PHONY: docs-sync-crd-ref-docs
+docs-sync-crd-ref-docs: crd-ref-docs ## Generate the Workbenches CR API reference into docs/api-reference.md.
+	mkdir -p "$(DOCS_DIR)"
+	"$(CRD_REF_DOCS)" --source-path=./api/v1alpha1 --config="$(DOCS_DIR)/crd-ref-docs.yaml" --renderer=markdown --output-path="$(DOCS_DIR)/api-reference.md"
+
+.PHONY: docs-verify-sync
+docs-verify-sync: docs-sync ## Verify docs/api-reference.md is in sync with the api/ Go types.
+	@git diff --exit-code -- "$(DOCS_DIR)/api-reference.md" || \
+		(echo "$(DOCS_DIR)/api-reference.md is out of sync with api/ types. Run 'make docs-sync' and commit the result." && exit 1)
+
+
 ##@ Deployment
 
 ifndef ignore-not-found
@@ -224,12 +242,14 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT ?= $(LOCALBIN)/golangci-lint
+CRD_REF_DOCS ?= $(LOCALBIN)/crd-ref-docs
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.6.0
 CONTROLLER_TOOLS_VERSION ?= v0.18.0
 ENVTEST_VERSION ?= release-0.23
 GOLANGCI_LINT_VERSION ?= v2.14.0
+CRD_REF_DOCS_VERSION ?= v0.3.0
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -250,6 +270,11 @@ $(ENVTEST): $(LOCALBIN)
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
 $(GOLANGCI_LINT): $(LOCALBIN)
 	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+
+.PHONY: crd-ref-docs
+crd-ref-docs: $(CRD_REF_DOCS) ## Download crd-ref-docs locally if necessary.
+$(CRD_REF_DOCS): $(LOCALBIN)
+	$(call go-install-tool,$(CRD_REF_DOCS),github.com/elastic/crd-ref-docs,$(CRD_REF_DOCS_VERSION))
 
 # go-install-tool will 'go install' any package with custom target and target directory.
 # $1 - target path, $2 - package, $3 - version
