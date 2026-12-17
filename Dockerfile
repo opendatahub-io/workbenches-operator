@@ -1,5 +1,7 @@
 ## Build the manager binary
-FROM registry.access.redhat.com/ubi9/go-toolset:1.26 AS builder
+FROM registry.access.redhat.com/ubi9/go-toolset:1.27 AS builder
+# Use the FIPS-compatible compiler from the builder, not a downloaded toolchain.
+ENV GOTOOLCHAIN=local
 ARG TARGETOS
 ARG TARGETARCH
 

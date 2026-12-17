@@ -57,6 +57,10 @@ linters:
         - fieldalignment
     lll:
       line-length: 180
+    modernize:
+      # Keep explicit embedded fields rather than rewriting literals for Go 1.27.
+      disable:
+        - embedlit
     nolintlint:
       require-specific: true
     revive:
