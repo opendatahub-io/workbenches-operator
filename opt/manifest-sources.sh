@@ -18,7 +18,7 @@ declare -A ODH_COMPONENT_MANIFESTS=(
     ["workbenches/odh-notebook-controller"]="opendatahub-io:kubeflow:stable@2d6d8fd82b3d2bd8967f5dd95663c9624cc008b2:components/odh-notebook-controller/config"
     # notebooks stable is no longer updated. Track main@sha; the stable sync
     # bump job advances this pin to the current main HEAD.
-    ["workbenches/notebooks"]="opendatahub-io:notebooks:main@1a4eb2049ad8399fedf0e88d9e269efd907a1b6f:manifests"
+    ["workbenches/notebooks"]="opendatahub-io:notebooks:main@c5c468c6309094a3476a12f2e8a3edaa3c842202:manifests"
     ["workbenches/workspaces-controller"]="opendatahub-io:workbenches:stable@c4694a04edd8dc0dd6a23c3b9d7a38d494a7feaa:workspaces/controller/manifests/kustomize"
 )
 
