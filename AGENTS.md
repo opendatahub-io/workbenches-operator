@@ -80,7 +80,7 @@ There are no `test-handler` or `bundle` Makefile targets. `make test-upgrade` ru
 ## Code Conventions
 
 ### Go Style
-- Go 1.26.x (`go.mod`; Dockerfile uses `ubi9/go-toolset:1.26`). See [DEPENDENCIES.md](DEPENDENCIES.md) for version bumps.
+- Go 1.27.x (`go.mod`; Dockerfile uses `ubi9/go-toolset:1.27`). See [DEPENDENCIES.md](DEPENDENCIES.md) for version bumps.
 - Kubebuilder RBAC/CRD/webhook markers in controller and type files — keep them up to date when changing permissions or fields.
 - Run `make manifests` after modifying kubebuilder markers.
 - Run `make generate` after modifying CRD types to regenerate `zz_generated.deepcopy.go`.
