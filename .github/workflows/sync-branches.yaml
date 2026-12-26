@@ -23,6 +23,24 @@ on:
         description: "To:"
         required: true
         type: string
+      # When set (PR sync flow), build locally from origin/<base> while pushing to
+      # <target> (the sync/* working branch), without requiring a prior remote reset.
+      base:
+        description: "Optional base branch to start the local merge from (e.g. stable)"
+        required: false
+        type: string
+        default: ""
+      # When set, publish with --force-with-lease against this previously observed tip.
+      expected_tip:
+        description: "Previous tip of target for force-with-lease (empty if target is new)"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      # When provided, mint an App token for the push so pull_request CI runs.
+      APP_PRIVATE_KEY:
+        description: "GitHub App private key used to push the sync tip (optional)"
+        required: false
     outputs:
       pushed:
         description: "Whether this run pushed a new tip to the target branch"
@@ -33,6 +51,8 @@ permissions: {}
 env:
   SOURCE_BRANCH: ${{ inputs.source }}
   TARGET_BRANCH: ${{ inputs.target }}
+  BASE_BRANCH: ${{ inputs.base }}
+  EXPECTED_TIP: ${{ inputs.expected_tip }}
 
 jobs:
   sync-branches:
@@ -41,12 +61,23 @@ jobs:
       contents: write
     outputs:
       pushed: ${{ steps.merge.outputs.pushed }}
+    # secrets.* cannot be used in step if:; expose presence via env instead.
+    env:
+      HAS_APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY != '' }}
 
     steps:
     - name: Set up Git
       run: |
         git config --global user.name "github-actions[bot]"
         git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+    - name: Generate GitHub App token for push
+      id: app-token
+      if: env.HAS_APP_PRIVATE_KEY == 'true'
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ vars.APP_CLIENT_ID }}
+        private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,22 +86,31 @@ jobs:
 
     - name: Merge source branch into target
       id: merge
+      env:
+        APP_TOKEN: ${{ steps.app-token.outputs.token }}
       run: |
         set -euo pipefail
         echo "pushed=false" >> "$GITHUB_OUTPUT"
 
-        # Caller must prepare the target branch before invoking this workflow
-        # (e.g. reset sync/main-to-stable from stable for the PR flow).
+        # PR sync passes base=stable|v1.x and target=sync/* so we build from
+        # origin/<base> without requiring a prior remote reset of the sync branch.
         # Validate write-enabled dispatch/call inputs before the first fetch.
         git check-ref-format --branch "$SOURCE_BRANCH" >/dev/null
         git check-ref-format --branch "$TARGET_BRANCH" >/dev/null
+        if [[ -n "${BASE_BRANCH}" ]]; then
+          git check-ref-format --branch "$BASE_BRANCH" >/dev/null
+        fi
+
+        START_REF="${BASE_BRANCH:-$TARGET_BRANCH}"
+
         # Fetch into remote-tracking refs so this works even when the workflow
         # was dispatched from a checkout of the target branch itself.
-        git fetch origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
-        git switch -C "$TARGET_BRANCH" "refs/remotes/origin/${TARGET_BRANCH}"
+        git fetch origin "+refs/heads/${START_REF}:refs/remotes/origin/${START_REF}"
+        git fetch origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}" 2>/dev/null || true
+        git switch -C "$TARGET_BRANCH" "refs/remotes/origin/${START_REF}"
 
-        # Save the target commit before merging so all protected-path restores
-        # reference it explicitly.
+        # Save the start commit before merging so all protected-path restores
+        # reference it explicitly (target tip when base unset; base tip for PR flow).
         TARGET_COMMIT=$(git rev-parse HEAD)
 
         # Fetch and merge source branch (also via remote-tracking refs).
@@ -88,7 +128,7 @@ jobs:
         fi
 
         #########################################################################
-        # Always keep target branch state for .tekton, opt/manifests, and
+        # Always keep target/base branch state for .tekton, opt/manifests, and
         # opt/manifest-sources.sh (do not propagate those from source).
         # That keeps operand refs/pins branch-specific:
         #   main → stable  does not replace stable@sha with main's unpinned refs
@@ -103,10 +143,10 @@ jobs:
 
         for DIR in .tekton opt/manifests; do
           git rm -r -f --cached --ignore-unmatch -- ":/${DIR}"
-          rm -rf -- "$(git rev-parse --show-toplevel)/${DIR}"
+          rm -rf -- "$(git rev-parse --show-toplevel)/${DIR:?}"
 
           if git rev-parse --verify "${TARGET_COMMIT}:${DIR}" >/dev/null 2>&1; then
-            echo "Keeping target branch version of ${DIR}."
+            echo "Keeping ${START_REF} version of ${DIR}."
             git checkout "$TARGET_COMMIT" -- ":/${DIR}"
             git add -A -- ":/${DIR}"
           fi
@@ -120,28 +160,62 @@ jobs:
         SOURCES_FILE="opt/manifest-sources.sh"
         git rm -f --ignore-unmatch -- "${SOURCES_FILE}"
         if git rev-parse --verify "${TARGET_COMMIT}:${SOURCES_FILE}" >/dev/null 2>&1; then
-          echo "Keeping target branch version of ${SOURCES_FILE}."
+          echo "Keeping ${START_REF} version of ${SOURCES_FILE}."
           git checkout "$TARGET_COMMIT" -- "${SOURCES_FILE}"
           git add -- "${SOURCES_FILE}"
         else
-          echo "ERROR: ${TARGET_BRANCH} has no ${SOURCES_FILE}; refusing to copy it from ${SOURCE_BRANCH}."
-          echo "Add that file on ${TARGET_BRANCH} with this branch's pins before running sync-branches."
+          echo "ERROR: ${START_REF} has no ${SOURCES_FILE}; refusing to copy it from ${SOURCE_BRANCH}."
+          echo "Add that file on ${START_REF} with this branch's pins before running sync-branches."
           exit 1
         fi
         #########################################################################
 
-        # Known files to resolve by keeping the target branch version
+        # Known files to resolve by keeping the start-ref version
         # (typically branch-specific image tags / params).
         FILES=(
           "charts/operator/params.env"
         )
         for FILE in "${FILES[@]}"; do
           if git cat-file -e "${TARGET_COMMIT}:${FILE}" 2>/dev/null; then
-            echo "Keeping target branch version of $FILE."
+            echo "Keeping ${START_REF} version of $FILE."
             git checkout "$TARGET_COMMIT" -- "$FILE"
             git add "$FILE"
           fi
         done
+
+        # Keep only the manager image pin in values.yaml from the start ref so
+        # unrelated chart changes still sync, while params.env and
+        # params.workbenchesOperatorImage stay aligned for chart-verify-params.
+        VALUES_FILE="charts/operator/values.yaml"
+        if git cat-file -e "${TARGET_COMMIT}:${VALUES_FILE}" 2>/dev/null \
+          && [[ -f "${VALUES_FILE}" ]]; then
+          TARGET_IMAGE=$(git show "${TARGET_COMMIT}:${VALUES_FILE}" \
+            | awk '/^[[:space:]]*workbenchesOperatorImage:/ {print $2; exit}')
+          if [[ -z "${TARGET_IMAGE}" ]]; then
+            echo "ERROR: ${START_REF}:${VALUES_FILE} has no workbenchesOperatorImage field."
+            exit 1
+          fi
+          TMP_VALUES=$(mktemp)
+          awk -v img="${TARGET_IMAGE}" '
+            BEGIN { pinned = 0 }
+            /^[[:space:]]*workbenchesOperatorImage:/ {
+              match($0, /^[[:space:]]*/)
+              print substr($0, 1, RLENGTH) "workbenchesOperatorImage: " img
+              pinned = 1
+              next
+            }
+            { print }
+            END {
+              if (pinned != 1) {
+                print "failed to pin workbenchesOperatorImage (replacements=" pinned ")" > "/dev/stderr"
+                exit 1
+              }
+            }
+          ' "${VALUES_FILE}" > "${TMP_VALUES}"
+          mv "${TMP_VALUES}" "${VALUES_FILE}"
+          echo "Pinned workbenchesOperatorImage to ${TARGET_IMAGE}"
+          git add -- "${VALUES_FILE}"
+        fi
 
         # Check for potential unresolved conflicts
         if [[ -n "$(git ls-files -u)" ]]; then
@@ -161,11 +235,27 @@ jobs:
           MERGED_COMMIT=$(git rev-parse HEAD)
         fi
 
-        # Skip push only when HEAD never moved (target already contained source).
+        # Skip push only when HEAD never moved (start ref already contained source).
         if [[ "$MERGED_COMMIT" = "$TARGET_COMMIT" ]]; then
-          echo "Merged result is identical to target. Nothing to push."
+          echo "Merged result is identical to start ref. Nothing to push."
           exit 0
         fi
 
-        git push origin "refs/heads/${TARGET_BRANCH}"
+        # Fail closed if chart image pins drifted (params.env vs values.yaml).
+        make chart-verify-params
+
+        # Prefer App token so the push can trigger pull_request CI on sync PRs.
+        if [[ -n "${APP_TOKEN}" ]]; then
+          git remote set-url origin \
+            "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+        fi
+
+        if [[ -n "${EXPECTED_TIP}" ]]; then
+          # Publish in one lease-protected push against the tip prepare observed.
+          git push \
+            --force-with-lease="refs/heads/${TARGET_BRANCH}:${EXPECTED_TIP}" \
+            origin "refs/heads/${TARGET_BRANCH}"
+        else
+          git push origin "refs/heads/${TARGET_BRANCH}"
+        fi
         echo "pushed=true" >> "$GITHUB_OUTPUT"

@@ -45,7 +45,7 @@ env:
   MERGE_BRANCH: ${{ inputs.merge_branch }}
 
 jobs:
-  # ── 1. Decide whether to rebuild, only open a PR, or no-op ───────────────────
+  # ── 1. Decide whether to rebuild, only open/refresh a PR, or no-op ────────────
   check:
     runs-on: ubuntu-latest
     permissions:
@@ -53,6 +53,7 @@ jobs:
     outputs:
       ahead: ${{ steps.check.outputs.ahead }}
       open_pr: ${{ steps.check.outputs.open_pr }}
+      refresh_ci: ${{ steps.check.outputs.refresh_ci }}
     steps:
     # Fail before prepare/sync so a missing GitHub App cannot leave a stranded sync tip.
     - name: Generate GitHub App token
@@ -61,7 +62,7 @@ jobs:
       with:
         client-id: ${{ vars.APP_CLIENT_ID }}
         private-key: ${{ secrets.APP_PRIVATE_KEY }}
-        # Read-only is enough here: this job only runs `gh pr list`.
+        # Read-only is enough here: this job only runs `gh` reads.
         permission-pull-requests: read
 
     - name: Checkout repository
@@ -72,25 +73,28 @@ jobs:
     - name: Check if source has new commits not in target
       id: check
       env:
-        # App token so gh pr list works even if GITHUB_TOKEN lacks pull-requests:read.
+        # App token so gh works even if GITHUB_TOKEN lacks pull-requests:read.
         GH_TOKEN: ${{ steps.app-token.outputs.token }}
       run: |
         set -euo pipefail
-        echo "ahead=0" >> "$GITHUB_OUTPUT"
-        echo "open_pr=false" >> "$GITHUB_OUTPUT"
+        {
+          echo "ahead=0"
+          echo "open_pr=false"
+          echo "refresh_ci=false"
+        } >> "$GITHUB_OUTPUT"
 
         git fetch origin "$SOURCE_BRANCH" "$TARGET_BRANCH"
         git fetch origin "$MERGE_BRANCH" 2>/dev/null || true
 
-        AHEAD=$(git rev-list --count "origin/$TARGET_BRANCH".."origin/$SOURCE_BRANCH")
+        AHEAD=$(git rev-list --count "origin/${TARGET_BRANCH}..origin/${SOURCE_BRANCH}")
         if [[ "$AHEAD" -eq 0 ]]; then
-          echo "$TARGET_BRANCH is already up to date with $SOURCE_BRANCH. Nothing to do."
+          echo "${TARGET_BRANCH} is already up to date with ${SOURCE_BRANCH}. Nothing to do."
           exit 0
         fi
 
         # Sync branch already contains both tips: either an open PR is waiting
-        # (skip), or a prior run pushed the merge but failed to open the PR
-        # (retry create-pr only — do not rebuild).
+        # (skip or retry CI refresh), or a prior run pushed the merge but failed
+        # to open the PR (retry create-pr only — do not rebuild).
         if git rev-parse --verify "origin/$MERGE_BRANCH" >/dev/null 2>&1 \
           && git merge-base --is-ancestor "origin/$SOURCE_BRANCH" "origin/$MERGE_BRANCH" \
           && git merge-base --is-ancestor "origin/$TARGET_BRANCH" "origin/$MERGE_BRANCH"; then
@@ -101,7 +105,20 @@ jobs:
             --json number \
             --jq '.[0].number // empty')
           if [[ -n "$EXISTING" ]]; then
-            echo "Sync branch already contains $SOURCE_BRANCH and $TARGET_BRANCH with open PR #$EXISTING. Nothing to do."
+            HEAD_SHA=$(gh pr view "$EXISTING" --json headRefOid --jq '.headRefOid')
+            # If the App-authenticated CI refresh never landed, there are no
+            # workflow runs for this head and a naive no-op would stick forever.
+            RUN_COUNT=$(gh run list \
+              --commit "$HEAD_SHA" \
+              --limit 20 \
+              --json databaseId \
+              --jq 'length')
+            if [[ "$RUN_COUNT" -eq 0 ]]; then
+              echo "refresh_ci=true" >> "$GITHUB_OUTPUT"
+              echo "Sync PR #$EXISTING head ${HEAD_SHA} has no workflow runs — will retry CI refresh."
+              exit 0
+            fi
+            echo "Sync branch already contains $SOURCE_BRANCH and $TARGET_BRANCH with open PR #$EXISTING and CI history. Nothing to do."
             exit 0
           fi
           echo "open_pr=true" >> "$GITHUB_OUTPUT"
@@ -112,7 +129,7 @@ jobs:
         echo "ahead=$AHEAD" >> "$GITHUB_OUTPUT"
         echo "$AHEAD commit(s) in $SOURCE_BRANCH not yet in $TARGET_BRANCH."
 
-  # ── 2. Reset the sync branch from target so sync-branches can use a normal push ─
+  # ── 2. Observe the current sync tip (do not reset the remote PR branch) ───────
   prepare:
     needs: check
     if: needs.check.outputs.ahead != '0'
@@ -120,15 +137,15 @@ jobs:
     permissions:
       contents: write
     outputs:
-      previous_tip: ${{ steps.reset.outputs.previous_tip }}
+      previous_tip: ${{ steps.observe.outputs.previous_tip }}
     steps:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
 
-    - name: Reset sync branch from target
-      id: reset
+    - name: Observe sync branch tip for lease / restore
+      id: observe
       run: |
         set -euo pipefail
         BACKUP_REF="refs/sync-backup/${MERGE_BRANCH//\//-}"
@@ -141,45 +158,52 @@ jobs:
         # even when it does not exist, which makes PREV non-empty and breaks the
         # backup push on the first run (no sync branch yet).
         PREV=$(git rev-parse --verify "origin/$MERGE_BRANCH" 2>/dev/null || true)
-
-        # If a prior run cancelled after reset, MERGE_BRANCH already equals the
-        # target while BACKUP_REF still holds the useful tip. Recover that tip
-        # before overwriting the backup, otherwise the previous PR head is lost.
-        if [[ -n "$PREV" && "$PREV" == "$TARGET_TIP" ]] \
-          && git rev-parse --verify "$BACKUP_REF" >/dev/null 2>&1; then
-          RECOVERED=$(git rev-parse "$BACKUP_REF")
-          if [[ "$RECOVERED" != "$TARGET_TIP" ]]; then
-            echo "Recovering stranded sync tip ${RECOVERED} from ${BACKUP_REF} before reset."
-            PREV="$RECOVERED"
-            git push --force-with-lease origin "${PREV}:refs/heads/${MERGE_BRANCH}"
-          fi
+        BACKUP_TIP=
+        if git rev-parse --verify "$BACKUP_REF" >/dev/null 2>&1; then
+          BACKUP_TIP=$(git rev-parse "$BACKUP_REF")
         fi
 
-        # Only expose/backup a tip that is actually useful to restore.
-        if [[ -n "$PREV" && "$PREV" != "$TARGET_TIP" ]]; then
+        is_useful_sync_tip() {
+          local tip=$1
+          [[ -n "$tip" && "$tip" != "$TARGET_TIP" ]] \
+            && ! git merge-base --is-ancestor "$tip" "$TARGET_TIP"
+        }
+
+        # Prefer the live sync-branch tip when it is a real merge head (not just
+        # an old/current target snapshot left by a stranded reset). Otherwise
+        # keep an existing useful backup instead of clobbering it.
+        if is_useful_sync_tip "$PREV"; then
           echo "previous_tip=$PREV" >> "$GITHUB_OUTPUT"
           git push --force origin "$PREV:$BACKUP_REF"
+          echo "Recorded sync tip $PREV for lease/restore."
+        elif is_useful_sync_tip "$BACKUP_TIP"; then
+          echo "previous_tip=$BACKUP_TIP" >> "$GITHUB_OUTPUT"
+          echo "Preserving existing backup $BACKUP_TIP (merge branch tip is not a sync head)."
         else
           echo "previous_tip=" >> "$GITHUB_OUTPUT"
+          echo "No previous sync tip to protect."
         fi
+        # Intentionally do not reset the remote merge branch here. sync-branches
+        # builds from origin/$TARGET_BRANCH locally and publishes with
+        # force-with-lease against previous_tip.
 
-        git checkout -B "$MERGE_BRANCH" "origin/$TARGET_BRANCH"
-        git push --force-with-lease origin "$MERGE_BRANCH"
-
-  # ── 3. Merge source into the sync branch (shared logic) ──────────────────────
+  # ── 3. Merge source onto target base and publish the sync branch ─────────────
   sync:
     needs: [check, prepare]
     if: needs.check.outputs.ahead != '0'
     uses: ./.github/workflows/sync-branches.yaml
     permissions:
       contents: write
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
     with:
       source: ${{ inputs.source }}
       target: ${{ inputs.merge_branch }}
+      base: ${{ inputs.target }}
+      expected_tip: ${{ needs.prepare.outputs.previous_tip }}
 
-  # If sync skipped its push, failed, or the run was cancelled after prepare,
-  # restore the tip prepare overwrote so we don't leave the merge branch
-  # identical to target. always() so cancellation still reaches restore.
+  # If a publish somehow left the merge branch in a bad state and sync did not
+  # push, put the observed tip back. always() so cancellation still reaches restore.
   restore:
     needs: [prepare, sync]
     if: >-
@@ -208,22 +232,30 @@ jobs:
         if git rev-parse --verify "$BACKUP_REF" >/dev/null 2>&1; then
           RESTORE_TIP=$(git rev-parse "$BACKUP_REF")
         fi
+        # Only rewrite the remote if it diverged from the protected tip.
+        CURRENT=$(git rev-parse --verify "origin/$MERGE_BRANCH" 2>/dev/null || true)
+        if [[ "$CURRENT" == "$RESTORE_TIP" ]]; then
+          echo "Merge branch already at $RESTORE_TIP — nothing to restore."
+          exit 0
+        fi
         git push --force-with-lease origin "$RESTORE_TIP:refs/heads/$MERGE_BRANCH"
         # Keep BACKUP_REF until a later successful sync/create-pr deletes it, so a
         # cancel during restore cannot lose the tip either.
         echo "Restored $MERGE_BRANCH to $RESTORE_TIP (sync did not push a new tip)."
 
-  # ── 4. Open (or reuse) a pull request ─────────────────────────────────────────
+  # ── 4. Open (or reuse / CI-refresh) a pull request ────────────────────────────
   create-pr:
     needs: [check, sync]
-    # open_pr retries after a stranded sync push; otherwise require a fresh push.
-    # always() so a skipped sync (open_pr path) does not auto-skip this job.
+    # open_pr retries after a stranded sync push; refresh_ci retries App-token CI
+    # kick when the merge tip is already published; otherwise require a fresh push.
+    # always() so a skipped sync (open_pr / refresh_ci path) does not auto-skip.
     if: >-
       always() &&
       !cancelled() &&
       needs.check.result == 'success' &&
       (
         needs.check.outputs.open_pr == 'true' ||
+        needs.check.outputs.refresh_ci == 'true' ||
         (
           needs.check.outputs.ahead != '0' &&
           needs.sync.result == 'success' &&
@@ -239,6 +271,7 @@ jobs:
       # heredoc-inside-run indentation issues that break YAML parsing.
       PR_BODY: ${{ inputs.pr_body }}
       OPEN_PR_ONLY: ${{ needs.check.outputs.open_pr }}
+      REFRESH_CI: ${{ needs.check.outputs.refresh_ci }}
     steps:
     - name: Generate GitHub App token
       id: app-token
@@ -259,8 +292,11 @@ jobs:
       run: |
         set -euo pipefail
         BACKUP_REF="refs/sync-backup/${MERGE_BRANCH//\//-}"
-        # Drop the prepare backup ref if present; sync pushed a new tip successfully.
-        git push origin --delete "$BACKUP_REF" 2>/dev/null || true
+        # Drop the prepare backup ref if present; sync pushed a new tip successfully
+        # (or we are only refreshing CI / opening a PR for an existing tip).
+        if [[ "$REFRESH_CI" != "true" && "$OPEN_PR_ONLY" != "true" ]]; then
+          git push origin --delete "$BACKUP_REF" 2>/dev/null || true
+        fi
 
         # Reuse an existing open PR for the same branch if one exists.
         # Use `// empty` so jq emits nothing (not "null") on an empty list.
@@ -272,10 +308,11 @@ jobs:
           --jq '.[0].number // empty')
 
         if [[ -n "$EXISTING" ]]; then
-          # sync-branches pushed with GITHUB_TOKEN, which does not re-trigger CI on
-          # an existing PR. Push an empty commit with the App token so checks re-run.
-          # Skip the empty commit when we only came here to open a missing PR.
-          if [[ "$OPEN_PR_ONLY" != "true" ]]; then
+          # sync-branches may have pushed with GITHUB_TOKEN (direct dispatch) which
+          # does not re-trigger CI. Always allow an App-token empty commit when
+          # refresh_ci was requested for this head; otherwise only refresh after
+          # a fresh rebuild push.
+          if [[ "$REFRESH_CI" == "true" || "$OPEN_PR_ONLY" != "true" ]]; then
             git fetch origin "$MERGE_BRANCH"
             git checkout "$MERGE_BRANCH"
             git config user.name "github-actions[bot]"
